@@ -34,6 +34,20 @@ from .linguistics import LinguisticsClient
 logger = logging.getLogger(__name__)
 
 
+def _retirements(batch: list[EventEnvelope]) -> dict[str, int]:
+    """ted_notice_id -> seq of its last RetireContractNotice in the batch."""
+    return {ev.payload["ted_notice_id"]: ev.seq for ev in batch
+            if ev.event_type == "RetireContractNotice"}
+
+
+def _retired_after(ev: EventEnvelope, retired: dict[str, int]) -> bool:
+    """An UpsertContract that a later retirement in the batch undoes."""
+    if ev.event_type != "UpsertContract":
+        return False
+    seq = retired.get((ev.payload or {}).get("ted_notice_id"))
+    return seq is not None and ev.seq < seq
+
+
 class EmbeddingSink(EventConsumer):
     """Event consumer that embeds Upsert* events into search.entity_embeddings."""
 
@@ -99,6 +113,17 @@ class EmbeddingSink(EventConsumer):
                 )
         logger.info("i18n: name_lex_i18n updated for %d authorities", len(rows))
 
+    def _delete_contracts(self, entity_ids: list[str]) -> None:
+        """Remove these contracts' rows; search.entity_lex follows by trigger."""
+        with psycopg.connect(self._search_dsn) as conn:
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "DELETE FROM search.entity_embeddings "
+                    "WHERE entity_type = 'contract' AND entity_id = %s",
+                    [(entity_id,) for entity_id in entity_ids],
+                )
+        logger.info("retire: %d contract rows removed", len(entity_ids))
+
     def _stored_rows(self, keys: set) -> dict:
         """What the index already holds for these rows: (parts, embed_text,
         encoder_id), keyed by (entity_type, entity_id). Absent rows are
@@ -142,6 +167,15 @@ class EmbeddingSink(EventConsumer):
                 i18n.append((text, aid))
         if i18n:
             self._apply_name_lex_i18n(i18n)
+
+        # A retired contract notice leaves the index (RetireContractNotice:
+        # a duplicate the July 2026 backfill made under the notice's Official
+        # Journal reference). An upsert of it earlier in this batch would only
+        # be undone, so it is dropped; one after the retirement still lands.
+        retired = _retirements(batch)
+        if retired:
+            self._delete_contracts(sorted(retired))
+            batch = [ev for ev in batch if not _retired_after(ev, retired)]
 
         rows: list[tuple] = []
         skipped = 0

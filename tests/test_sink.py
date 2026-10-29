@@ -327,3 +327,54 @@ def test_a_different_encoder_re_embeds_even_unchanged_text(sink):
     instance.handle([_envelope("UpsertCompany", payload, 45)])
     assert FakeLinguistics.instances[-1].batch_calls == [[text]]
     assert "INSERT INTO search.entity_embeddings" in store[0][0]
+
+
+def _retire(nid: str, seq: int) -> EventEnvelope:
+    return _envelope("RetireContractNotice",
+                     {"ted_notice_id": nid, "superseded_by": "484950-2019",
+                      "reason": "ojs_reference_twin"}, seq)
+
+
+def test_a_retired_contract_leaves_the_index(sink):
+    """RetireContractNotice deletes the contract's row (the lexical table
+    follows by trigger), with no linguistics call."""
+    instance, store = sink
+    instance.handle([_retire("2019/S 200-484950", 30)])
+    deletes = [(sql, rows) for sql, rows in store if sql.startswith("DELETE")]
+    assert deletes == [(
+        "DELETE FROM search.entity_embeddings "
+        "WHERE entity_type = 'contract' AND entity_id = %s",
+        [("2019/S 200-484950",)],
+    )]
+    assert all(not ling.batch_calls for ling in FakeLinguistics.instances)
+
+
+def test_an_upsert_before_its_retirement_is_not_embedded(sink):
+    """Within a batch, an upsert the retirement undoes is dropped; the
+    other rows of the batch land as before."""
+    instance, store = sink
+    instance.handle([
+        _envelope("UpsertContract",
+                  {"ted_notice_id": "2019/S 200-484950", "title": "Contrat-cadre",
+                   "country": "FR"}, 40),
+        _envelope("UpsertContract",
+                  {"ted_notice_id": "484950-2019", "title": "Contrat-cadre",
+                   "country": "FR"}, 41),
+        _retire("2019/S 200-484950", 42),
+    ])
+    upserts = [rows for sql, rows in store if "INSERT INTO search.entity_embeddings" in sql]
+    assert [r[1] for r in upserts[0]] == ["484950-2019"]
+    assert any(sql.startswith("DELETE") for sql, _ in store)
+
+
+def test_an_upsert_after_its_retirement_still_lands(sink):
+    """A contract re-upserted after it was retired is indexed again."""
+    instance, store = sink
+    instance.handle([
+        _retire("2019/S 200-484950", 50),
+        _envelope("UpsertContract",
+                  {"ted_notice_id": "2019/S 200-484950", "title": "Contrat-cadre",
+                   "country": "FR"}, 51),
+    ])
+    upserts = [rows for sql, rows in store if "INSERT INTO search.entity_embeddings" in sql]
+    assert [r[1] for r in upserts[0]] == ["2019/S 200-484950"]

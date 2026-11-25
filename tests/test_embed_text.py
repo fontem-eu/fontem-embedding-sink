@@ -320,6 +320,12 @@ _FULL_PAYLOADS = {
         "gmr_id": "f1", "name": "A Fund", "lei": "L2", "legal_form": "SICAV",
         "fund_type": "ETF", "country": "LUX",
     },
+    "UpsertPerson": {
+        "gmr_id": "p1", "name": "Mārtiņš Balodis", "first_name": "Mārtiņš",
+        "last_name": "Balodis", "aliases": ["Balodis Mārtiņš"], "nationality": "LVA",
+        "country": "LVA", "birth_date": "1989-03", "id_number": "270389-*****",
+        "source_dataset": "lv_business_register", "ftm_id": "lv-1",
+    },
 }
 
 
@@ -388,3 +394,40 @@ def test_merge_ignores_keys_no_composer_reads():
 def test_an_unknown_event_type_merges_nothing():
     """An event with no composer declares no parts, so it adds none."""
     assert embed_text.merge_parts("UpsertWhatever", {"a": 1}, {"b": 2}) == {"a": 1}
+
+
+# ── people (UpsertPerson, Zucman Z2 -- the owner's decision of 2026-11-25) ──
+
+PERSON = {
+    "gmr_id": "3f1c1f0e-8a8e-5c55-9b7f-0d6f1b2b7a10", "name": "Mārtiņš Balodis",
+    "first_name": "Mārtiņš", "last_name": "Balodis", "aliases": ["Balodis Mārtiņš"],
+    "nationality": "LVA", "country": "LVA", "birth_date": "1989-03",
+    "id_number": "270389-*****", "source_dataset": "lv_business_register",
+}
+
+
+def test_a_person_is_found_by_name_and_other_names():
+    """Name, other names and the country; nationality and register as meta."""
+    row = embed_text.person(PERSON)
+    assert row[0] == "person" and row[1] == PERSON["gmr_id"]
+    assert row[2] == "Mārtiņš Balodis — Balodis Mārtiņš — LVA"
+    assert row[3] == "LVA"
+    assert row[7] == {"nationality": "LVA", "source_dataset": "lv_business_register"}
+
+
+def test_a_person_s_identifiers_stay_out_of_search():
+    """The search row is the name and a country: never the id number or
+    the birth date the register publishes."""
+    row = embed_text.person(PERSON)
+    flat = " ".join(str(x) for x in row)
+    assert "270389" not in flat and "1989" not in flat
+
+
+def test_a_person_without_a_name_is_not_embedded():
+    """Nothing to search by, nothing to embed."""
+    assert embed_text.person({**PERSON, "name": " "}) is None
+
+
+def test_upsert_person_is_composed():
+    """UpsertPerson reaches the person composer."""
+    assert embed_text.COMPOSERS["UpsertPerson"] is embed_text.person

@@ -228,6 +228,30 @@ def sanctioned_entity(p: dict) -> Optional[Row]:
     )
 
 
+def person(p: dict) -> Optional[Row]:
+    """UpsertPerson -> name, other names and the country of residence.
+
+    A natural person a national register names (Zucman Z2, the owner's
+    decision of 2026-11-25). The search row carries the name and a country
+    only: never the id number or the birth date the register publishes."""
+    name = (p.get("name") or "").strip()
+    if not name:
+        return None
+    aliases = " · ".join(p.get("aliases") or [])
+    country = p.get("country") or p.get("nationality")
+    return (
+        "person",
+        p["gmr_id"],
+        _clean_join(name, aliases, country),
+        country,
+        None,
+        None,
+        None,
+        _compact_meta(nationality=p.get("nationality"),
+                      source_dataset=p.get("source_dataset")),
+    )
+
+
 def petition(p: dict) -> Optional[Row]:
     """UpsertPetition -> title + its objectives (one text, in full).
 
@@ -323,6 +347,9 @@ PARTS: dict[str, tuple[str, ...]] = {
     "UpsertInvestmentFund": (
         "gmr_id", "name", "lei", "legal_form", "fund_type", "country",
     ),
+    "UpsertPerson": (
+        "gmr_id", "name", "aliases", "country", "nationality", "source_dataset",
+    ),
 }
 
 
@@ -354,4 +381,5 @@ COMPOSERS = {
     "UpsertSanctionedEntity": sanctioned_entity,
     "UpsertPetition":        petition,
     "UpsertInvestmentFund":  investment_fund,
+    "UpsertPerson":          person,
 }

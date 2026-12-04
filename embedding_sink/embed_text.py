@@ -123,9 +123,14 @@ def _value_tier(value_eur: object) -> Optional[str]:
 
 def contract(p: dict) -> Optional[Row]:
     """UpsertContract - title is the primary lexical hit; procurement
-    contracts are pure "what is this contract about"."""
+    contracts are pure "what is this contract about".
+
+    Keyed by the TED notice id, or, for a national register's contract
+    (Portugal's BASE, ``source`` set), which has none, by its contract_key
+    ("base-pt:11486932"): the id the contract page is reached by."""
     title = (p.get("title") or "").strip()
-    if not title:
+    key = p.get("ted_notice_id") or p.get("contract_key")
+    if not title or not key:
         return None
     cpv = p.get("cpv")
     # CPV top-2 gives the divisional sector (e.g. "45" = construction,
@@ -139,11 +144,11 @@ def contract(p: dict) -> Optional[Row]:
         value_tier=_value_tier(value_eur),
         authority_id=p.get("authority_id"),
         company_gmr_id=p.get("company_gmr_id"),
-        language=p.get("language"),
+        language=p.get("language") or p.get("title_lang"),
     )
     return (
         "contract",
-        p["ted_notice_id"],
+        key,
         _clean_join(title, p.get("country")),
         p.get("country"),
         p.get("publication_date"),
@@ -325,8 +330,8 @@ PARTS: dict[str, tuple[str, ...]] = {
         "national_id", "url", "postal_code", "nuts",
     ),
     "UpsertContract": (
-        "ted_notice_id", "title", "cpv", "value_eur", "estimated_value_eur",
-        "authority_id", "company_gmr_id", "language", "country",
+        "ted_notice_id", "contract_key", "title", "cpv", "value_eur", "estimated_value_eur",
+        "authority_id", "company_gmr_id", "language", "title_lang", "country",
         "publication_date", "nuts",
     ),
     "UpsertDisclosure": (

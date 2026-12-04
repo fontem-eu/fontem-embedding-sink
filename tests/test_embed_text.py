@@ -78,6 +78,26 @@ def test_contract_uses_title_and_publication_date():
     assert row[4] == "2026-05-01"
 
 
+def test_a_register_contract_is_keyed_by_its_contract_key():
+    """Portugal's BASE contracts carry no TED notice id: KeyError on every one
+    used to dead-letter it, one per 75 s, and held up everything behind it."""
+    base = {"contract_key": "base-pt:11486932", "source": "base-pt",
+            "title": "Aquisição de serviços de limpeza", "country": "PRT",
+            "publication_date": "2025-03-04", "title_lang": "pt", "cpv": "90910000"}
+    row = contract(base)
+    assert row[0] == "contract" and row[1] == "base-pt:11486932"
+    assert row[7]["language"] == "pt"
+    # The row is recomposed from its merged parts: the key must survive that.
+    assert contract(embed_text.merge_parts("UpsertContract", None, base))[1] == "base-pt:11486932"
+    # A TED contract keeps its notice id even where a contract_key is stated.
+    assert contract({**base, "ted_notice_id": "n1"})[1] == "n1"
+
+
+def test_a_contract_with_no_id_is_skipped_not_raised():
+    """Nothing to key the row on: no row, rather than a poison event."""
+    assert contract({"title": "x"}) is None
+
+
 def test_disclosure_maps_system_to_entity_type():
     """eu_cohesion → cohesion; eu_lobbying → lobbying (matches search.py
     handlers which use those keys for facet buckets)."""
@@ -297,6 +317,7 @@ _FULL_PAYLOADS = {
         "value_eur": 1000, "estimated_value_eur": 900, "authority_id": "a1",
         "company_gmr_id": "c1", "language": "EN", "country": "PRT",
         "publication_date": "2026-05-01", "nuts": "PT17",
+        "contract_key": "k1", "title_lang": "en",
     },
     "UpsertDisclosure": {
         "disclosure_id": "d1", "title": "Bridge renewal", "system": "eu_cohesion",

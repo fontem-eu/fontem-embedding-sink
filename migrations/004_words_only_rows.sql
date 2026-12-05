@@ -1,8 +1,10 @@
 -- Rows searched by their words alone: a national register's contracts
--- (Portugal's BASE), by the owner's decision of 2026-12-05. Each vector
--- is an insert into the HNSW indexes over every row -- ~1,500 pages read,
--- 1.4-2.6 s a row on the search database's memory -- and the register
--- holds ~2.5M contracts. Such a row has no embedding and no encoder_id:
+-- (Portugal's BASE) and the companies only it knows, by the owner's
+-- decisions of 2026-12-05. Each vector is an insert into the HNSW indexes
+-- over every row -- ~1,500 pages read, 1.4-2.6 s a row on the search
+-- database's memory -- and the register holds ~2.5M contracts and
+-- hundreds of thousands of suppliers no other source names. Such a row
+-- has no embedding and no encoder_id:
 -- the vector branch filters on the query's encoder, so it never sees
 -- them, and HNSW indexes no NULL. name_lex finds them as before.
 --

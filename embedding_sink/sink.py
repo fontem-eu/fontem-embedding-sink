@@ -256,13 +256,15 @@ class EmbeddingSink(EventConsumer):
             # (ev, entity_type, entity_id, embed_text, country,
             #  event_date, nuts, sector, meta, parts)
             #
-            # A words-only row (embed_text.words_only: a register's contract)
-            # gets no vector at all; unchanged means the same text and still
-            # no encoder.
+            # A words-only row (embed_text.words_only: a register's contract,
+            # or a company only the register knows) gets no vector at all;
+            # unchanged means the same text and still no encoder. A row that
+            # has a vector, or is given one earlier in this batch, keeps it.
             stored = self._stored_rows({(s[2][0], s[2][1]) for s in shaped_work})
             work: list[tuple] = []
             words: list[tuple] = []
             unchanged: list[tuple] = []
+            vectored: set[tuple[str, str]] = set()
             for ev, composer, shaped in shaped_work:
                 prev = stored.get((shaped[0], shaped[1]))
                 parts = merge_parts(ev.event_type, prev[0] if prev else None, ev.payload)
@@ -272,12 +274,16 @@ class EmbeddingSink(EventConsumer):
                 item = (ev, entity_type, entity_id, embed_text, country, event_date,
                         nuts, sector, meta, parts)
                 same_text = prev is not None and prev[1] == embed_text
-                if words_only(ev.event_type, parts) and self._store_takes_vectorless():
+                has_vector = (prev is not None and prev[2] is not None) \
+                    or (entity_type, entity_id) in vectored
+                if words_only(ev.event_type, parts, ev.producer, has_vector) \
+                        and self._store_takes_vectorless():
                     (unchanged if same_text and prev[2] is None else words).append(item)
                 elif same_text and prev[2] is not None and prev[2] == self._encoder_id:
                     unchanged.append(item)
                 else:
                     work.append(item)
+                    vectored.add((entity_type, entity_id))
 
             # Pass 2: batched embed. Chunks sized by EMBED_BATCH_SIZE and
             # dispatched in parallel through a small ThreadPoolExecutor

@@ -94,10 +94,15 @@ def test_a_register_contract_is_keyed_by_its_contract_key():
 
 
 def test_only_a_registers_contracts_are_words_only():
-    """A TED contract keeps its vector; so does every other entity type."""
+    """A TED contract keeps its vector; so does every other entity type,
+    and a company once anyone but the register has described it."""
     assert embed_text.words_only("UpsertContract", {"source": "base-pt", "title": "x"})
     assert not embed_text.words_only("UpsertContract", {"ted_notice_id": "n1", "title": "x"})
     assert not embed_text.words_only("UpsertCompany", {"source": "base-pt", "name": "x"})
+    # A company: only one the register's loader creates, and only until it has a vector.
+    assert embed_text.words_only("UpsertCompany", {"name": "x"}, "load_base_pt")
+    assert not embed_text.words_only("UpsertCompany", {"name": "x"}, "load_base_pt", True)
+    assert not embed_text.words_only("UpsertCompany", {"name": "x"}, "load_gleif")
     # The merged parts keep the mark, so a partial event cannot lose it.
     assert embed_text.merge_parts("UpsertContract", {"source": "base-pt"},
                                   {"title": "y"})["source"] == "base-pt"

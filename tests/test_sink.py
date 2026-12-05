@@ -103,14 +103,15 @@ class FakeConn:
         return FakeCursor(self._store)
 
 
-def _envelope(event_type: str, payload: dict, seq: int) -> EventEnvelope:
+def _envelope(event_type: str, payload: dict, seq: int,
+              producer: str = "test") -> EventEnvelope:
     return EventEnvelope(
         event_type=event_type,
         iri=f"iri:{seq}",
         domain="test",
         op="upsert",
         payload=payload,
-        producer="test",
+        producer=producer,
         seq=seq,
     )
 
@@ -447,3 +448,50 @@ def test_until_the_store_takes_a_row_without_a_vector_it_gets_one(sink):
     assert store[0][1][0][2] == ENCODER
     asked = [q for q, _ in FakeCursor.selects if "information_schema" in q]
     assert len(asked) == 1
+
+
+_SUPPLIER = {"gmr_id": "pt-1", "name": "Infância 0-9 - Consultoria e Inovação, Lda",
+             "country": "PRT", "vat": "PT517870002"}
+
+
+def test_a_company_only_the_register_knows_gets_no_vector(sink):
+    """A Portuguese supplier no other source names: words only."""
+    instance, store = sink
+    instance.handle([_envelope("UpsertCompany", _SUPPLIER, 60, producer="load_base_pt")])
+    assert FakeLinguistics.instances[-1].batch_calls == []
+    row = store[0][1][0]
+    assert (row[1], row[2], row[4]) == ("pt-1", None, None)
+
+
+def test_another_source_gives_a_register_company_its_vector(sink):
+    """GLEIF or TED naming the company: the rest of the corpus knows it, so
+    it is searched by meaning as well."""
+    instance, store = sink
+    text = "Infância 0-9 - Consultoria e Inovação, Lda — PRT"
+    FakeCursor.stored_rows[("company", "pt-1")] = (dict(_SUPPLIER), text, None)
+    instance.handle([_envelope("UpsertCompany", _SUPPLIER, 61, producer="load_ted_contracts")])
+    assert len(FakeLinguistics.instances[-1].batch_calls) == 1
+    assert store[0][1][0][2] == ENCODER
+
+
+def test_a_company_with_a_vector_keeps_it_when_the_register_restates_it(sink):
+    """Changed text from the register re-embeds; it never drops a vector."""
+    instance, store = sink
+    FakeCursor.stored_rows[("company", "pt-1")] = (
+        {**_SUPPLIER, "name": "Infancia 0-9 Lda"}, "Infancia 0-9 Lda — PRT", ENCODER)
+    instance.handle([_envelope("UpsertCompany", _SUPPLIER, 62, producer="load_base_pt")])
+    assert len(FakeLinguistics.instances[-1].batch_calls) == 1
+    assert store[0][1][0][2] == ENCODER
+
+
+def test_a_vector_given_earlier_in_the_batch_is_kept(sink):
+    """TED names a new company, then the register restates it, in one batch:
+    the row the batch ends with still has its vector."""
+    instance, store = sink
+    instance.handle([
+        _envelope("UpsertCompany", _SUPPLIER, 63, producer="load_ted_contracts"),
+        _envelope("UpsertCompany", {**_SUPPLIER, "name": "Infância 0-9, Lda"}, 64,
+                  producer="load_base_pt"),
+    ])
+    rows = store[0][1]
+    assert [r[2] for r in rows] == [ENCODER, ENCODER]

@@ -35,6 +35,14 @@ sidebars — one relevance-ranked list).
   │  3. UPSERT into search table        │
   └──────────────────────────────────────┘
 
+A national register's records skip step 2: its contracts (Portugal's BASE,
+`source` set) and the companies only it knows (a company row the register's
+loader creates; another source's first event about it gives it a vector,
+and a vector once given stays). Their rows carry no vector and no
+`encoder_id`, and are found by their words alone (`embed_text.words_only`,
+migration 004). The sink writes such rows only once the table allows a
+NULL vector; until then it embeds them.
+
 The sink is idempotent — the pk `(entity_type, entity_id)` means a
 replay overwrites cleanly. Following the fontem-events contract
 the offset row lives in `events.consumer_offsets` under the name

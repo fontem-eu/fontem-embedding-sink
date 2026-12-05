@@ -332,7 +332,7 @@ PARTS: dict[str, tuple[str, ...]] = {
     "UpsertContract": (
         "ted_notice_id", "contract_key", "title", "cpv", "value_eur", "estimated_value_eur",
         "authority_id", "company_gmr_id", "language", "title_lang", "country",
-        "publication_date", "nuts",
+        "publication_date", "nuts", "source",
     ),
     "UpsertDisclosure": (
         "disclosure_id", "title", "system", "details", "disclosure_type",
@@ -356,6 +356,37 @@ PARTS: dict[str, tuple[str, ...]] = {
         "gmr_id", "name", "aliases", "country", "nationality", "source_dataset",
     ),
 }
+
+
+#: Loaders that publish a national register (Portugal's BASE). A company
+#: row one of them creates is searched by its words alone (words_only).
+REGISTER_PRODUCERS = frozenset({"load_base_pt"})
+
+
+def words_only(event_type: str, parts: dict, producer: "str | None" = None,
+               has_vector: bool = False) -> bool:
+    """Is this row searched by its words alone, with no vector?
+
+    By the owner's decisions of 2026-12-05, a national register's records
+    are: its contracts (``source`` set: Portugal's BASE), and the companies
+    only it knows -- a company row the register's loader creates. A vector
+    is an insert into the HNSW indexes over every row: ~1,500 pages read,
+    1.4-2.6 s a row on the search database's memory. The register holds
+    ~2.5M contracts, and on shared alone 117k suppliers no other source
+    names: weeks of the sink's time.
+
+    A company keeps a vector once it has one, and gets one from the first
+    event any other source publishes about it (GLEIF, TED, ...): a company
+    the rest of the corpus knows is searched by meaning as well.
+
+    Such rows are found by their words (name_lex, the lexical branch); the
+    vector branch, which matches on meaning and across languages, does not
+    see them."""
+    if event_type == "UpsertContract":
+        return bool(parts.get("source"))
+    if event_type == "UpsertCompany":
+        return producer in REGISTER_PRODUCERS and not has_vector
+    return False
 
 
 def merge_parts(event_type: str, stored: "dict | None", payload: dict) -> dict:

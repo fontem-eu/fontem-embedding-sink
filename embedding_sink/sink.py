@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
@@ -28,10 +29,20 @@ import psycopg
 from fontem_event_schemas import EventEnvelope
 from fontem_events import EventConsumer
 
-from .embed_text import COMPOSERS, merge_parts
+from .embed_text import COMPOSERS, merge_parts, words_only
 from .linguistics import LinguisticsClient
 
 logger = logging.getLogger(__name__)
+
+#: Can a row hold no vector? fontem-api's search-migrate hook makes both
+#: columns nullable; until it has run, they are NOT NULL.
+_VECTORLESS_SQL = (
+    "SELECT count(*) = 2 FROM information_schema.columns "
+    "WHERE table_schema = 'search' AND table_name = 'entity_embeddings' "
+    "AND column_name IN ('embedding', 'encoder_id') AND is_nullable = 'YES'"
+)
+#: How long a "not yet" answer stands before the store is asked again.
+_VECTORLESS_RECHECK_S = 300.0
 
 
 def _retirements(batch: list[EventEnvelope]) -> dict[str, int]:
@@ -67,6 +78,9 @@ class EmbeddingSink(EventConsumer):
         #: carrying it, whose text is unchanged, does not need re-embedding;
         #: a row carrying a different one does (that is a re-embed pass).
         self._encoder_id: "str | None" = None
+        #: Whether the store takes a row with no vector (_store_takes_vectorless).
+        self._vectorless = False
+        self._vectorless_asked_at: "float | None" = None
 
     def is_retryable(self, exc: Exception) -> bool:
         """Is this a store being unavailable rather than a bad event?
@@ -92,6 +106,31 @@ class EmbeddingSink(EventConsumer):
             code = exc.response.status_code
             return code == 429 or 500 <= code < 600
         return isinstance(exc, psycopg.OperationalError)
+
+    def _store_takes_vectorless(self) -> bool:
+        """Can search.entity_embeddings hold a row with no vector yet?
+
+        Only once fontem-api's search-migrate hook has made embedding and
+        encoder_id nullable. Before that a words-only row fails its insert
+        with a NotNullViolation -- the payload's fault as far as
+        is_retryable can tell, so its events would be skipped for good --
+        and every row is embedded as before. A "no" is asked again after
+        _VECTORLESS_RECHECK_S; a "yes" stands."""
+        if self._vectorless:
+            return True
+        now = time.monotonic()
+        if self._vectorless_asked_at is not None \
+                and now - self._vectorless_asked_at < _VECTORLESS_RECHECK_S:
+            return False
+        self._vectorless_asked_at = now
+        with psycopg.connect(self._search_dsn) as conn:
+            with conn.cursor() as cur:
+                cur.execute(_VECTORLESS_SQL)
+                self._vectorless = bool(cur.fetchone()[0])
+        if not self._vectorless:
+            logger.warning("search.entity_embeddings needs a vector on every row: register "
+                           "contracts are embedded until the search-migrate hook has run")
+        return self._vectorless
 
     def _apply_name_lex_i18n(self, rows: list[tuple]) -> None:
         """Update the translations-only lexical lane (name_lex_i18n) for
@@ -216,8 +255,13 @@ class EmbeddingSink(EventConsumer):
             # what they touch composes to exactly what is already stored.
             # (ev, entity_type, entity_id, embed_text, country,
             #  event_date, nuts, sector, meta, parts)
+            #
+            # A words-only row (embed_text.words_only: a register's contract)
+            # gets no vector at all; unchanged means the same text and still
+            # no encoder.
             stored = self._stored_rows({(s[2][0], s[2][1]) for s in shaped_work})
             work: list[tuple] = []
+            words: list[tuple] = []
             unchanged: list[tuple] = []
             for ev, composer, shaped in shaped_work:
                 prev = stored.get((shaped[0], shaped[1]))
@@ -227,8 +271,10 @@ class EmbeddingSink(EventConsumer):
                 )
                 item = (ev, entity_type, entity_id, embed_text, country, event_date,
                         nuts, sector, meta, parts)
-                if prev is not None and prev[1] == embed_text \
-                        and prev[2] == self._encoder_id:
+                same_text = prev is not None and prev[1] == embed_text
+                if words_only(ev.event_type, parts) and self._store_takes_vectorless():
+                    (unchanged if same_text and prev[2] is None else words).append(item)
+                elif same_text and prev[2] is not None and prev[2] == self._encoder_id:
                     unchanged.append(item)
                 else:
                     work.append(item)
@@ -291,6 +337,17 @@ class EmbeddingSink(EventConsumer):
                     nuts, sector, meta_col, Json(parts),
                     w[0].seq,
                 ))
+
+            # Words-only rows: searched by name_lex alone, no vector, no encoder.
+            if words:
+                from psycopg.types.json import Json  # pylint: disable=import-outside-toplevel
+                for (ev, entity_type, entity_id, embed_text, country, event_date,
+                     nuts, sector, meta, parts) in words:
+                    rows.append((
+                        entity_type, entity_id, None, embed_text, None, embed_text,
+                        country, event_date, nuts, sector,
+                        Json(meta) if meta is not None else None, Json(parts), ev.seq,
+                    ))
 
         # Rows whose text did not move: keep vector, embed_text and name_lex,
         # refresh the fields an event can still change.
@@ -357,7 +414,7 @@ class EmbeddingSink(EventConsumer):
                         touch,
                     )
         logger.info(
-            "batch: %d embedded, %d unchanged (vector kept), %d skipped "
+            "batch: %d embedded, %d words only, %d unchanged (vector kept), %d skipped "
             "(last_seq=%s)",
-            len(rows), len(touch), skipped, batch[-1].seq,
+            len(rows) - len(words), len(words), len(touch), skipped, batch[-1].seq,
         )

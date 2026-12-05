@@ -332,7 +332,7 @@ PARTS: dict[str, tuple[str, ...]] = {
     "UpsertContract": (
         "ted_notice_id", "contract_key", "title", "cpv", "value_eur", "estimated_value_eur",
         "authority_id", "company_gmr_id", "language", "title_lang", "country",
-        "publication_date", "nuts",
+        "publication_date", "nuts", "source",
     ),
     "UpsertDisclosure": (
         "disclosure_id", "title", "system", "details", "disclosure_type",
@@ -356,6 +356,20 @@ PARTS: dict[str, tuple[str, ...]] = {
         "gmr_id", "name", "aliases", "country", "nationality", "source_dataset",
     ),
 }
+
+
+def words_only(event_type: str, parts: dict) -> bool:
+    """Is this row searched by its words alone, with no vector?
+
+    A national register's contracts are (Portugal's BASE: ``source`` set),
+    by the owner's decision of 2026-12-05. A vector is an insert into the
+    HNSW indexes over every row: ~1,500 pages read, 1.4-2.6 s a row on the
+    search database's memory, so the register's contracts -- 475k on
+    shared, ~2.5M on prod -- would hold this sink for weeks. Their titles
+    are found by their words (name_lex, the lexical branch); the vector
+    branch, which matches on meaning and across languages, does not see
+    them."""
+    return event_type == "UpsertContract" and bool(parts.get("source"))
 
 
 def merge_parts(event_type: str, stored: "dict | None", payload: dict) -> dict:

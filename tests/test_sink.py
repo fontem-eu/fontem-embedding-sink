@@ -48,6 +48,8 @@ class FakeCursor:
     #: test; empty means every row in the batch is new to the index.
     stored_rows: dict = {}
     selects: list = []
+    #: The answer to the sink's "does the store take vectorless rows" check.
+    vectorless: bool = True
 
     def __init__(self, store):
         self._store = store
@@ -67,6 +69,9 @@ class FakeCursor:
         """Answer the stored-rows lookup. Kept out of the write store so a
         test still reads writes by position."""
         FakeCursor.selects.append((sql, params))
+        if "information_schema" in sql:
+            self._rows = [(FakeCursor.vectorless,)]
+            return
         types, ids = params if params else ([], [])
         self._rows = [(t, i, *FakeCursor.stored_rows[(t, i)])
                       for t, i in zip(types, ids)
@@ -75,6 +80,10 @@ class FakeCursor:
     def fetchall(self):
         """Rows for the last execute()."""
         return self._rows
+
+    def fetchone(self):
+        """The first row of the last execute()."""
+        return self._rows[0] if self._rows else None
 
 
 class FakeConn:
@@ -121,6 +130,7 @@ def _sink(monkeypatch):
     FakeLinguistics.instances = []
     FakeCursor.stored_rows = {}
     FakeCursor.selects = []
+    FakeCursor.vectorless = True
     monkeypatch.setattr(sink_mod, "LinguisticsClient", FakeLinguistics)
 
     store: list = []
@@ -378,3 +388,62 @@ def test_an_upsert_after_its_retirement_still_lands(sink):
     ])
     upserts = [rows for sql, rows in store if "INSERT INTO search.entity_embeddings" in sql]
     assert [r[1] for r in upserts[0]] == ["2019/S 200-484950"]
+
+
+_BASE = {"contract_key": "base-pt:11486932", "source": "base-pt",
+         "title": "Construção de Pavilhão", "country": "PRT",
+         "publication_date": "2025-06-09", "title_lang": "pt", "value_eur": 73000.0}
+
+
+def test_a_register_contract_is_searched_by_its_words_alone(sink):
+    """No vector: the linguistics service is not asked, and the row carries
+    neither embedding nor encoder -- the vector branch, which filters on
+    the query's encoder, never sees it. Its words still feed name_lex."""
+    instance, store = sink
+    instance.handle([_envelope("UpsertContract", _BASE, 50),
+                     _envelope("UpsertContract", {"ted_notice_id": "n-9", "title": "Road works",
+                                                  "country": "PRT"}, 51)])
+    assert FakeLinguistics.instances[-1].batch_calls == [["Road works — PRT"]]
+    rows = {r[1]: r for r in store[0][1]}
+    base = rows["base-pt:11486932"]
+    assert (base[2], base[4]) == (None, None)
+    assert base[3] == base[5] == "Construção de Pavilhão — PRT"
+    assert rows["n-9"][2] == ENCODER and rows["n-9"][4] is not None
+
+
+def test_an_unchanged_register_contract_is_only_touched(sink):
+    """Same text, still no encoder: the metadata is refreshed, nothing else."""
+    instance, store = sink
+    text = "Construção de Pavilhão — PRT"
+    FakeCursor.stored_rows[("contract", "base-pt:11486932")] = (dict(_BASE), text, None)
+    instance.handle([_envelope("UpsertContract", _BASE, 52)])
+    assert FakeLinguistics.instances[-1].batch_calls == []
+    assert store[0][0].strip().startswith("UPDATE")
+
+
+def test_a_register_contract_embedded_before_drops_its_vector(sink):
+    """The rows indexed before words-only (about 700 on shared) are
+    rewritten without a vector on their next event."""
+    instance, store = sink
+    text = "Construção de Pavilhão — PRT"
+    FakeCursor.stored_rows[("contract", "base-pt:11486932")] = (dict(_BASE), text, ENCODER)
+    instance.handle([_envelope("UpsertContract", _BASE, 53)])
+    assert FakeLinguistics.instances[-1].batch_calls == []
+    sql, rows = store[0]
+    assert "INSERT INTO search.entity_embeddings" in sql
+    assert (rows[0][2], rows[0][4]) == (None, None)
+
+
+def test_until_the_store_takes_a_row_without_a_vector_it_gets_one(sink):
+    """Before the search-migrate hook has run, a NULL vector would fail the
+    insert and its events would be skipped for good: embed instead, and ask
+    the store again only after a while."""
+    instance, store = sink
+    FakeCursor.vectorless = False
+    instance.handle([_envelope("UpsertContract", _BASE, 54)])
+    instance.handle([_envelope("UpsertContract", {**_BASE, "title": "Outra obra"}, 55)])
+    assert FakeLinguistics.instances[-1].batch_calls == [["Outra obra — PRT"]]
+    assert FakeLinguistics.instances[0].batch_calls == [["Construção de Pavilhão — PRT"]]
+    assert store[0][1][0][2] == ENCODER
+    asked = [q for q, _ in FakeCursor.selects if "information_schema" in q]
+    assert len(asked) == 1

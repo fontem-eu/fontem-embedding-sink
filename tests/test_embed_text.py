@@ -93,6 +93,16 @@ def test_a_register_contract_is_keyed_by_its_contract_key():
     assert contract({**base, "ted_notice_id": "n1"})[1] == "n1"
 
 
+def test_only_a_registers_contracts_are_words_only():
+    """A TED contract keeps its vector; so does every other entity type."""
+    assert embed_text.words_only("UpsertContract", {"source": "base-pt", "title": "x"})
+    assert not embed_text.words_only("UpsertContract", {"ted_notice_id": "n1", "title": "x"})
+    assert not embed_text.words_only("UpsertCompany", {"source": "base-pt", "name": "x"})
+    # The merged parts keep the mark, so a partial event cannot lose it.
+    assert embed_text.merge_parts("UpsertContract", {"source": "base-pt"},
+                                  {"title": "y"})["source"] == "base-pt"
+
+
 def test_a_contract_with_no_id_is_skipped_not_raised():
     """Nothing to key the row on: no row, rather than a poison event."""
     assert contract({"title": "x"}) is None
@@ -317,7 +327,7 @@ _FULL_PAYLOADS = {
         "value_eur": 1000, "estimated_value_eur": 900, "authority_id": "a1",
         "company_gmr_id": "c1", "language": "EN", "country": "PRT",
         "publication_date": "2026-05-01", "nuts": "PT17",
-        "contract_key": "k1", "title_lang": "en",
+        "contract_key": "k1", "title_lang": "en", "source": "base-pt",
     },
     "UpsertDisclosure": {
         "disclosure_id": "d1", "title": "Bridge renewal", "system": "eu_cohesion",

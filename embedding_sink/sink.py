@@ -357,16 +357,17 @@ class EmbeddingSink(EventConsumer):
 
         # Rows whose text did not move: keep vector, embed_text and name_lex,
         # refresh the fields an event can still change.
-        touch: list[tuple] = []
+        touch: list[dict] = []
         if unchanged:
             from psycopg.types.json import Json  # pylint: disable=import-outside-toplevel
             for (ev, entity_type, entity_id, _text, country, event_date,
                  nuts, sector, meta, parts) in unchanged:
-                touch.append((
-                    country, event_date, nuts, sector,
-                    Json(meta) if meta is not None else None, Json(parts),
-                    ev.seq, entity_type, entity_id,
-                ))
+                touch.append({
+                    "country": country, "event_date": event_date, "nuts": nuts,
+                    "sector": sector, "meta": Json(meta) if meta is not None else None,
+                    "parts": Json(parts), "seq": ev.seq,
+                    "entity_type": entity_type, "entity_id": entity_id,
+                })
 
         if not rows and not touch:
             if skipped:
@@ -409,13 +410,28 @@ class EmbeddingSink(EventConsumer):
                         rows,
                     )
                 if touch:
+                    # Only where the event changes something. An UPDATE writes
+                    # a new tuple, an entry in every index (the HNSW ones too)
+                    # and, by trigger, the entity_lex row, and leaves a dead
+                    # tuple for VACUUM. Most events for an indexed entity
+                    # (repair backfills, re-stated records) change nothing
+                    # here: on fontem-shared they left 1.7M dead rows of 5.2M,
+                    # and the vacuum that followed read the search store for
+                    # hours and timed out search (2026-12-06). last_seq is
+                    # bookkeeping, not a reason to write.
                     cur.executemany(
                         """
                         UPDATE search.entity_embeddings
-                           SET country = %s, event_date = %s, nuts = %s,
-                               sector = %s, meta = %s, parts = %s,
-                               last_seq = %s, updated_at = now()
-                         WHERE entity_type = %s AND entity_id = %s
+                           SET country = %(country)s, event_date = %(event_date)s,
+                               nuts = %(nuts)s, sector = %(sector)s,
+                               meta = %(meta)s::jsonb, parts = %(parts)s::jsonb,
+                               last_seq = %(seq)s, updated_at = now()
+                         WHERE entity_type = %(entity_type)s
+                           AND entity_id = %(entity_id)s
+                           AND (country, event_date, nuts, sector, meta, parts)
+                               IS DISTINCT FROM
+                               (%(country)s::text, %(event_date)s::date, %(nuts)s::text,
+                                %(sector)s::text, %(meta)s::jsonb, %(parts)s::jsonb)
                         """,
                         touch,
                     )

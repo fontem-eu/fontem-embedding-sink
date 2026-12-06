@@ -322,8 +322,10 @@ def test_an_unchanged_row_keeps_its_vector(sink):
     for untouched in ("embedding", "embed_text", "name_lex"):
         assert untouched not in set_clause, \
             f"an unchanged row must not rewrite {untouched}"
-    assert rows[0][6] == 43                       # last_seq still advances
-    assert rows[0][7:] == ("company", "c-8")
+    assert rows[0]["seq"] == 43                   # last_seq advances with a change
+    assert (rows[0]["entity_type"], rows[0]["entity_id"]) == ("company", "c-8")
+    where = sql.split("WHERE", 1)[1]
+    assert "IS DISTINCT FROM" in where, "an event that changes nothing must not write"
 
 
 def test_a_different_encoder_re_embeds_even_unchanged_text(sink):

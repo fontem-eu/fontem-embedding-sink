@@ -497,3 +497,41 @@ def test_a_vector_given_earlier_in_the_batch_is_kept(sink):
     ])
     rows = store[0][1]
     assert [r[2] for r in rows] == [ENCODER, ENCODER]
+
+
+def _retract(seg: str, gid: str, seq: int) -> EventEnvelope:
+    return _envelope("RetractMintedEntity",
+                     {"entity_iri": f"http://data.fontem.eu/id/{seg}/{gid}",
+                      "source_dataset": "amf-bdif", "reason": "no_longer_asserted"}, seq)
+
+
+def test_a_retracted_company_and_person_leave_the_index(sink):
+    """RetractMintedEntity deletes the entity's row (the lexical table
+    follows by trigger), with no linguistics call; other kinds are ignored."""
+    instance, store = sink
+    instance.handle([_retract("Company", "junk-dior", 60), _retract("Person", "p-junk", 61),
+                     _retract("Authority", "auth-1", 62)])
+    deletes = [(sql, rows) for sql, rows in store if sql.startswith("DELETE")]
+    assert deletes == [(
+        "DELETE FROM search.entity_embeddings WHERE entity_type = %s AND entity_id = %s",
+        [("company", "junk-dior"), ("person", "p-junk")],
+    )]
+    assert all(not ling.batch_calls for ling in FakeLinguistics.instances)
+
+
+def test_an_upsert_before_its_retraction_is_not_embedded(sink):
+    """Within a batch, a company upsert the retraction undoes is dropped; the
+    other rows land as before, and an upsert after a retraction still does."""
+    instance, store = sink
+    instance.handle([
+        _envelope("UpsertCompany", {"gmr_id": "junk-dior", "name": "Christian Dior2&",
+                                    "country": "FRA"}, 70),
+        _envelope("UpsertCompany", {"gmr_id": "dior", "name": "Christian Dior",
+                                    "country": "FRA"}, 71),
+        _retract("Company", "junk-dior", 72),
+        _retract("Company", "later", 73),
+        _envelope("UpsertCompany", {"gmr_id": "later", "name": "Later SA",
+                                    "country": "FRA"}, 74),
+    ])
+    upserts = [rows for sql, rows in store if "INSERT INTO search.entity_embeddings" in sql]
+    assert sorted(r[1] for rows in upserts for r in rows) == ["dior", "later"]

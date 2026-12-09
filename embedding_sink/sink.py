@@ -51,6 +51,35 @@ def _retirements(batch: list[EventEnvelope]) -> dict[str, int]:
             if ev.event_type == "RetireContractNotice"}
 
 
+#: RetractMintedEntity's IRI segment -> the row's entity_type.
+_RETRACTABLE = {"Company": "company", "Person": "person"}
+_ROW_OF_UPSERT = {"UpsertCompany": "company", "UpsertPerson": "person"}
+
+
+def _retractions(batch: list[EventEnvelope]) -> dict[tuple[str, str], int]:
+    """(entity_type, entity_id) -> seq of its last RetractMintedEntity in the
+    batch: an entity a loader minted and no longer names."""
+    out: dict[tuple[str, str], int] = {}
+    for ev in batch:
+        if ev.event_type != "RetractMintedEntity":
+            continue
+        iri = (ev.payload or {}).get("entity_iri", "")
+        segment, _, gid = iri.rsplit("/id/", 1)[-1].partition("/")
+        kind = _RETRACTABLE.get(segment)
+        if kind and gid:
+            out[(kind, gid)] = ev.seq
+    return out
+
+
+def _retracted_after(ev: EventEnvelope, retracted: dict[tuple[str, str], int]) -> bool:
+    """An UpsertCompany/UpsertPerson that a later retraction in the batch undoes."""
+    kind = _ROW_OF_UPSERT.get(ev.event_type)
+    if kind is None:
+        return False
+    seq = retracted.get((kind, (ev.payload or {}).get("gmr_id")))
+    return seq is not None and ev.seq < seq
+
+
 def _retired_after(ev: EventEnvelope, retired: dict[str, int]) -> bool:
     """An UpsertContract that a later retirement in the batch undoes."""
     if ev.event_type != "UpsertContract":
@@ -163,6 +192,18 @@ class EmbeddingSink(EventConsumer):
                 )
         logger.info("retire: %d contract rows removed", len(entity_ids))
 
+    def _delete_entities(self, keys: list[tuple[str, str]]) -> None:
+        """Remove these companies' and persons' rows; search.entity_lex
+        follows by trigger."""
+        with psycopg.connect(self._search_dsn) as conn:
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "DELETE FROM search.entity_embeddings "
+                    "WHERE entity_type = %s AND entity_id = %s",
+                    keys,
+                )
+        logger.info("retract: %d entity rows removed", len(keys))
+
     def _stored_rows(self, keys: set) -> dict:
         """What the index already holds for these rows: (parts, embed_text,
         encoder_id), keyed by (entity_type, entity_id). Absent rows are
@@ -215,6 +256,15 @@ class EmbeddingSink(EventConsumer):
         if retired:
             self._delete_contracts(sorted(retired))
             batch = [ev for ev in batch if not _retired_after(ev, retired)]
+
+        # An entity its loader minted and no longer names leaves the index
+        # (RetractMintedEntity: AMF's misread holder names). The graph keeps a
+        # node that something else still holds; the emitter checks that
+        # before it retracts, so the two stay in step.
+        retracted = _retractions(batch)
+        if retracted:
+            self._delete_entities(sorted(retracted))
+            batch = [ev for ev in batch if not _retracted_after(ev, retracted)]
 
         rows: list[tuple] = []
         skipped = 0

@@ -362,6 +362,23 @@ def test_a_retired_contract_leaves_the_index(sink):
     assert all(not ling.batch_calls for ling in FakeLinguistics.instances)
 
 
+def test_a_registers_merged_copy_leaves_the_index(sink):
+    """RetireRegisterContract (a DECP copy tied to another contract) deletes
+    the copy's row and drops its earlier upsert; what stays lands."""
+    instance, store = sink
+    kept, copy = ({"contract_key": f"decp-fr:{k}", "source": "decp-fr", "source_id": k,
+                   "title": "Réfection de la chaussée", "country": "FRA"} for k in "ab")
+    instance.handle([
+        _envelope("UpsertContract", kept, 50), _envelope("UpsertContract", copy, 51),
+        _envelope("RetireRegisterContract",
+                  {"contract_key": "decp-fr:b", "source": "decp-fr",
+                   "superseded_by": "decp-fr:a", "reason": "merged_copy"}, 52)])
+    assert [rows for sql, rows in store if sql.startswith("DELETE")] == [[("decp-fr:b",)]]
+    upserts = [rows for sql, rows in store if "INSERT INTO search.entity_embeddings" in sql]
+    assert [r[1] for rows in upserts for r in rows] == ["decp-fr:a"]
+    assert all(not ling.batch_calls for ling in FakeLinguistics.instances)
+
+
 def test_an_upsert_before_its_retirement_is_not_embedded(sink):
     """Within a batch, an upsert the retirement undoes is dropped; the
     other rows of the batch land as before."""

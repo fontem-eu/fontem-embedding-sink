@@ -46,9 +46,11 @@ _VECTORLESS_RECHECK_S = 300.0
 
 
 def _retirements(batch: list[EventEnvelope]) -> dict[str, int]:
-    """ted_notice_id -> seq of its last RetireContractNotice in the batch."""
-    return {ev.payload["ted_notice_id"]: ev.seq for ev in batch
-            if ev.event_type == "RetireContractNotice"}
+    """Contract row id -> seq of the last event in the batch that retires it:
+    a TED notice (RetireContractNotice), or a national register's contract
+    (RetireRegisterContract: one of DECP's copies of another)."""
+    keys = {"RetireContractNotice": "ted_notice_id", "RetireRegisterContract": "contract_key"}
+    return {ev.payload[keys[ev.event_type]]: ev.seq for ev in batch if ev.event_type in keys}
 
 
 #: RetractMintedEntity's IRI segment -> the row's entity_type.
@@ -84,7 +86,8 @@ def _retired_after(ev: EventEnvelope, retired: dict[str, int]) -> bool:
     """An UpsertContract that a later retirement in the batch undoes."""
     if ev.event_type != "UpsertContract":
         return False
-    seq = retired.get((ev.payload or {}).get("ted_notice_id"))
+    payload = ev.payload or {}
+    seq = retired.get(payload.get("ted_notice_id") or payload.get("contract_key"))
     return seq is not None and ev.seq < seq
 
 

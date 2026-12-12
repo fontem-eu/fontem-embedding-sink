@@ -101,6 +101,7 @@ def test_only_a_registers_contracts_are_words_only():
     assert not embed_text.words_only("UpsertCompany", {"source": "base-pt", "name": "x"})
     # A company: only one the register's loader creates, and only until it has a vector.
     assert embed_text.words_only("UpsertCompany", {"name": "x"}, "load_base_pt")
+    assert embed_text.words_only("UpsertCompany", {"name": "x"}, "load_decp_fr")
     assert not embed_text.words_only("UpsertCompany", {"name": "x"}, "load_base_pt", True)
     assert not embed_text.words_only("UpsertCompany", {"name": "x"}, "load_gleif")
     # The merged parts keep the mark, so a partial event cannot lose it.

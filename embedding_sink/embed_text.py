@@ -358,9 +358,9 @@ PARTS: dict[str, tuple[str, ...]] = {
 }
 
 
-#: Loaders that publish a national register (Portugal's BASE). A company
-#: row one of them creates is searched by its words alone (words_only).
-REGISTER_PRODUCERS = frozenset({"load_base_pt"})
+#: Loaders that publish a national register (Portugal's BASE, France's DECP).
+#: A company row one of them creates is searched by its words alone (words_only).
+REGISTER_PRODUCERS = frozenset({"load_base_pt", "load_decp_fr"})
 
 
 def words_only(event_type: str, parts: dict, producer: "str | None" = None,
@@ -368,7 +368,7 @@ def words_only(event_type: str, parts: dict, producer: "str | None" = None,
     """Is this row searched by its words alone, with no vector?
 
     By the owner's decisions of 2026-12-05, a national register's records
-    are: its contracts (``source`` set: Portugal's BASE), and the companies
+    are: its contracts (``source`` set: BASE, DECP), and the companies
     only it knows -- a company row the register's loader creates. A vector
     is an insert into the HNSW indexes over every row: ~1,500 pages read,
     1.4-2.6 s a row on the search database's memory. The register holds
